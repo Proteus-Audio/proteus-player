@@ -3524,7 +3524,7 @@ dependencies = [
 
 [[package]]
 name = "proteus-player"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
