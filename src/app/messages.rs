@@ -6,7 +6,9 @@ use crate::native_menu::MenuAction;
 
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
-    Tick,
+    PlaybackTick,
+    MaintenanceTick,
+    NativeMenuTick,
     WindowOpened(window::Id),
     WindowFocused(window::Id),
     WindowCloseRequested(window::Id),

@@ -14,10 +14,25 @@ use crate::app::messages::Message;
 use crate::native_menu::{MenuAction, NativeMenu};
 use crate::playback::{PlaybackController, PlaybackLoadError};
 
+const ACTIVE_PLAYBACK_TICK: Duration = Duration::from_millis(200);
+const ACTIVE_CONTROL_TICK: Duration = Duration::from_millis(33);
+const FAST_MAINTENANCE_TICK: Duration = Duration::from_millis(250);
+const IDLE_MAINTENANCE_TICK: Duration = Duration::from_secs(1);
+const NATIVE_MENU_TICK: Duration = Duration::from_millis(250);
+const WINDOW_IDLE_AFTER: Duration = Duration::from_secs(60);
+const WINDOW_HIBERNATE_AFTER: Duration = Duration::from_secs(15 * 60);
+
 #[derive(Debug, Clone, Copy)]
 enum FilePickTarget {
     NewWindow,
     OpenCommand { window_id: window::Id },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowLifecycle {
+    Active,
+    Idle,
+    Hibernated,
 }
 
 pub(crate) struct PlayerWindowState {
@@ -34,10 +49,14 @@ pub(crate) struct PlayerWindowState {
     pub(crate) menu_open: bool,
     timeline_override_until: Option<Instant>,
     volume_override_until: Option<Instant>,
+    lifecycle: WindowLifecycle,
+    last_user_activity_at: Instant,
+    last_status_refresh_at: Option<Instant>,
 }
 
 impl PlayerWindowState {
     fn new(path: Option<PathBuf>) -> Self {
+        let now = Instant::now();
         let mut window = Self {
             playback: PlaybackController::new(),
             current_time_percent: 0.0,
@@ -52,6 +71,9 @@ impl PlayerWindowState {
             menu_open: false,
             timeline_override_until: None,
             volume_override_until: None,
+            lifecycle: WindowLifecycle::Active,
+            last_user_activity_at: now,
+            last_status_refresh_at: None,
         };
 
         if let Some(path) = path {
@@ -65,6 +87,9 @@ impl PlayerWindowState {
         match self.playback.load(&path) {
             Ok(()) => {
                 self.last_error = None;
+                self.lifecycle = WindowLifecycle::Active;
+                self.mark_user_activity();
+                self.refresh_status();
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                     self.window_title = name.to_owned();
                     self.pending_title_tooltip = Some(name.to_owned());
@@ -83,12 +108,21 @@ impl PlayerWindowState {
     }
 
     fn refresh_status(&mut self) {
+        if self.lifecycle == WindowLifecycle::Hibernated {
+            return;
+        }
+
         let status = self.playback.status();
         let now = Instant::now();
 
         self.duration = status.duration;
         self.current_time = status.time;
         self.playing = status.playing;
+        self.last_status_refresh_at = Some(now);
+
+        if status.playing {
+            self.lifecycle = WindowLifecycle::Active;
+        }
 
         if self
             .timeline_override_until
@@ -112,18 +146,28 @@ impl PlayerWindowState {
     }
 
     pub(crate) fn set_timeline_percent(&mut self, percent: f64) {
+        self.mark_user_activity();
         self.current_time_percent = percent;
         self.timeline_override_until = Some(Instant::now() + Duration::from_millis(250));
 
         if let Some(duration) = self.duration {
-            self.playback.seek(duration * percent / 100.0);
+            let position = duration * percent / 100.0;
+            self.current_time = position;
+            if self.ensure_active_player() {
+                self.playback.seek(position);
+                self.refresh_status();
+            }
         }
     }
 
     pub(crate) fn set_volume_percent(&mut self, percent: f32) {
+        self.mark_user_activity();
         self.volume_percent = percent;
         self.volume_override_until = Some(Instant::now() + Duration::from_millis(250));
-        self.playback.set_volume(percent / 100.0);
+        if self.ensure_active_player() {
+            self.playback.set_volume(percent / 100.0);
+            self.refresh_status();
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -132,6 +176,117 @@ impl PlayerWindowState {
 
     pub(crate) fn load_path(&mut self, path: PathBuf) -> bool {
         self.load(path)
+    }
+
+    pub(crate) fn play_pause(&mut self) {
+        self.mark_user_activity();
+        if self.ensure_active_player() {
+            self.playback.play_pause();
+            self.refresh_status();
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.mark_user_activity();
+        if self.ensure_active_player() {
+            self.playback.reset();
+            self.refresh_status();
+        }
+    }
+
+    pub(crate) fn shuffle(&mut self) {
+        self.mark_user_activity();
+        if self.ensure_active_player() {
+            self.playback.shuffle();
+            self.refresh_status();
+        }
+    }
+
+    pub(crate) fn seek_by(&mut self, offset_seconds: f64) {
+        self.mark_user_activity();
+        if self.ensure_active_player() {
+            self.playback.seek_by(offset_seconds);
+            self.refresh_status();
+        }
+    }
+
+    pub(crate) fn mark_user_activity(&mut self) {
+        let now = Instant::now();
+        self.last_user_activity_at = now;
+        if self.lifecycle != WindowLifecycle::Hibernated {
+            self.lifecycle = WindowLifecycle::Active;
+        }
+    }
+
+    fn ensure_active_player(&mut self) -> bool {
+        if !self.playback.is_loaded() {
+            return false;
+        }
+
+        match self
+            .playback
+            .resume(self.current_time, self.volume_percent / 100.0)
+        {
+            Ok(()) => {
+                if self.lifecycle == WindowLifecycle::Hibernated {
+                    self.lifecycle = WindowLifecycle::Active;
+                }
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(format!("Failed to resume playback: {err}"));
+                false
+            }
+        }
+    }
+
+    fn has_active_control_override(&self, now: Instant) -> bool {
+        self.timeline_override_until
+            .is_some_and(|deadline| now < deadline)
+            || self
+                .volume_override_until
+                .is_some_and(|deadline| now < deadline)
+    }
+
+    fn playback_tick_interval(&self, now: Instant) -> Option<Duration> {
+        if self.lifecycle == WindowLifecycle::Hibernated || !self.playback.has_active_player() {
+            return None;
+        }
+
+        if self.has_active_control_override(now) {
+            Some(ACTIVE_CONTROL_TICK)
+        } else if self.playing {
+            Some(ACTIVE_PLAYBACK_TICK)
+        } else {
+            None
+        }
+    }
+
+    fn refresh_on_playback_tick(&mut self, now: Instant) {
+        if self.playback_tick_interval(now).is_some() {
+            self.refresh_status();
+        }
+    }
+
+    fn update_lifecycle(&mut self, now: Instant) {
+        if self.lifecycle == WindowLifecycle::Hibernated || !self.playback.is_loaded() {
+            return;
+        }
+
+        if self.playing || self.has_active_control_override(now) {
+            self.lifecycle = WindowLifecycle::Active;
+            return;
+        }
+
+        let inactive_for = now.duration_since(self.last_user_activity_at);
+        if inactive_for >= WINDOW_HIBERNATE_AFTER && self.playback.has_active_player() {
+            self.playback.hibernate();
+            self.playing = false;
+            self.lifecycle = WindowLifecycle::Hibernated;
+        } else if inactive_for >= WINDOW_IDLE_AFTER {
+            self.lifecycle = WindowLifecycle::Idle;
+        }
     }
 }
 
@@ -238,11 +393,52 @@ impl ProteusApp {
         }
     }
 
-    pub(crate) fn refresh_windows(&mut self) {
+    pub(crate) fn playback_tick_interval(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.windows
+            .values()
+            .filter_map(|window| window.playback_tick_interval(now))
+            .min()
+    }
+
+    pub(crate) fn maintenance_tick_interval(&self) -> Duration {
+        if self.startup_open_dialog_due_at.is_some()
+            || !self.native_menu_init_attempted
+            || !self.app_icon_init_attempted
+        {
+            FAST_MAINTENANCE_TICK
+        } else {
+            IDLE_MAINTENANCE_TICK
+        }
+    }
+
+    pub(crate) fn native_menu_tick_interval(&self) -> Option<Duration> {
+        self.native_menu.as_ref().map(|_| NATIVE_MENU_TICK)
+    }
+
+    pub(crate) fn refresh_playback_windows(&mut self) {
+        let now = Instant::now();
         for window in self.windows.values_mut() {
-            window.refresh_status();
+            window.refresh_on_playback_tick(now);
+        }
+    }
+
+    pub(crate) fn run_window_lifecycle_maintenance(&mut self) {
+        let now = Instant::now();
+        for window in self.windows.values_mut() {
+            window.update_lifecycle(now);
         }
         self.log_memory_tick();
+    }
+
+    pub(crate) fn poll_native_menu_actions(&mut self) -> Vec<MenuAction> {
+        let mut actions = Vec::new();
+        if let Some(menu) = &self.native_menu {
+            while let Some(action) = menu.poll_action() {
+                actions.push(action);
+            }
+        }
+        actions
     }
 
     pub(crate) fn take_pending_title_tooltips(&mut self) -> Vec<(window::Id, String)> {
@@ -371,6 +567,9 @@ impl ProteusApp {
 
     pub(crate) fn set_focused_window(&mut self, window_id: window::Id) {
         self.focused_window = Some(window_id);
+        if let Some(window) = self.windows.get_mut(&window_id) {
+            window.mark_user_activity();
+        }
     }
 
     pub(crate) fn window_mut(&mut self, window_id: window::Id) -> Option<&mut PlayerWindowState> {

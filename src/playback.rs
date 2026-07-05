@@ -9,7 +9,10 @@ use proteus_lib::tools::decode::check_audio_file_supported;
 
 #[derive(Debug)]
 pub enum PlaybackLoadError {
-    UnsupportedFormat { file_name: String },
+    #[cfg_attr(not(feature = "with-player"), allow(dead_code))]
+    UnsupportedFormat {
+        file_name: String,
+    },
     Other(Error),
 }
 
@@ -163,6 +166,31 @@ impl PlaybackController {
         self.current_path = None;
     }
 
+    pub fn hibernate(&mut self) {
+        #[cfg(feature = "with-player")]
+        if let Some(player) = &self.player {
+            player.stop();
+        }
+
+        self.player = None;
+    }
+
+    pub fn resume(&mut self, position_seconds: f64, volume: f32) -> Result<(), PlaybackLoadError> {
+        if self.player.is_some() {
+            return Ok(());
+        }
+
+        let path = self
+            .current_path
+            .clone()
+            .ok_or_else(|| PlaybackLoadError::other(anyhow!("no file is loaded")))?;
+
+        self.load(&path)?;
+        self.seek(position_seconds);
+        self.set_volume(volume);
+        Ok(())
+    }
+
     pub fn reset(&mut self) {
         self.stop();
     }
@@ -208,6 +236,10 @@ impl PlaybackController {
     }
 
     pub fn is_loaded(&self) -> bool {
+        self.current_path.is_some()
+    }
+
+    pub fn has_active_player(&self) -> bool {
         self.player.is_some()
     }
 }
@@ -235,6 +267,7 @@ fn preflight_supported_format(path: &Path) -> Result<(), PlaybackLoadError> {
     }
 }
 
+#[cfg_attr(not(feature = "with-player"), allow(dead_code))]
 fn display_file_name(path: &Path) -> String {
     path.file_name()
         .and_then(|name| name.to_str())

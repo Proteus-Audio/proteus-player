@@ -44,10 +44,14 @@ pub fn run(initial_path: Option<PathBuf>) -> iced::Result {
 
 fn update(state: &mut ProteusApp, message: Message) -> Task<Message> {
     match message {
-        Message::Tick => {
+        Message::PlaybackTick => {
+            state.refresh_playback_windows();
+            Task::none()
+        }
+        Message::MaintenanceTick => {
             state.ensure_app_icon();
             state.ensure_native_menu();
-            state.refresh_windows();
+            state.run_window_lifecycle_maintenance();
 
             let mut tasks = Vec::new();
 
@@ -75,22 +79,19 @@ fn update(state: &mut ProteusApp, message: Message) -> Task<Message> {
                 tasks.push(state.handle_external_open_path(path));
             }
 
-            let mut actions = Vec::new();
-            if let Some(menu) = &state.native_menu {
-                while let Some(action) = menu.poll_action() {
-                    actions.push(action);
-                }
-            }
-
-            for action in actions {
-                tasks.push(state.handle_menu_action(action));
-            }
-
             if let Some(task) = state.maybe_startup_open_dialog_task() {
                 tasks.push(task);
             }
 
             Task::batch(tasks)
+        }
+        Message::NativeMenuTick => {
+            let actions = state.poll_native_menu_actions();
+            Task::batch(
+                actions
+                    .into_iter()
+                    .map(|action| state.handle_menu_action(action)),
+            )
         }
         Message::WindowOpened(window_id) | Message::WindowFocused(window_id) => {
             state.set_focused_window(window_id);
@@ -126,19 +127,19 @@ fn update(state: &mut ProteusApp, message: Message) -> Task<Message> {
         }
         Message::PlayPausePressed(window_id) | Message::PlayPauseShortcut(window_id) => {
             if let Some(window) = state.window_mut(window_id) {
-                window.playback.play_pause();
+                window.play_pause();
             }
             Task::none()
         }
         Message::ResetPressed(window_id) => {
             if let Some(window) = state.window_mut(window_id) {
-                window.playback.reset();
+                window.reset();
             }
             Task::none()
         }
         Message::ShufflePressed(window_id) => {
             if let Some(window) = state.window_mut(window_id) {
-                window.playback.shuffle();
+                window.shuffle();
             }
             Task::none()
         }
@@ -171,7 +172,7 @@ fn update(state: &mut ProteusApp, message: Message) -> Task<Message> {
         }
         Message::SeekByShortcut { window_id, offset } => {
             if let Some(window) = state.window_mut(window_id) {
-                window.playback.seek_by(offset);
+                window.seek_by(offset);
             }
             Task::none()
         }
@@ -205,12 +206,24 @@ fn update(state: &mut ProteusApp, message: Message) -> Task<Message> {
     }
 }
 
-fn subscription(_state: &ProteusApp) -> Subscription<Message> {
-    Subscription::batch([
-        time::every(Duration::from_millis(16)).map(|_| Message::Tick),
-        window::close_requests().map(Message::WindowCloseRequested),
-        window::close_events().map(Message::WindowClosed),
-        event::listen_with(|event, _status, window_id| match event {
+fn subscription(state: &ProteusApp) -> Subscription<Message> {
+    let mut subscriptions = Vec::new();
+
+    if let Some(interval) = state.playback_tick_interval() {
+        subscriptions.push(time::every(interval).map(|_| Message::PlaybackTick));
+    }
+
+    subscriptions
+        .push(time::every(state.maintenance_tick_interval()).map(|_| Message::MaintenanceTick));
+
+    if let Some(interval) = state.native_menu_tick_interval() {
+        subscriptions.push(time::every(interval).map(|_| Message::NativeMenuTick));
+    }
+
+    subscriptions.push(window::close_requests().map(Message::WindowCloseRequested));
+    subscriptions.push(window::close_events().map(Message::WindowClosed));
+    subscriptions.push(event::listen_with(
+        |event, _status, window_id| match event {
             iced::Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 modifiers,
@@ -219,8 +232,10 @@ fn subscription(_state: &ProteusApp) -> Subscription<Message> {
             }) if !repeat => handle_key_press(window_id, key, modifiers),
             iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused(window_id)),
             _ => None,
-        }),
-    ])
+        },
+    ));
+
+    Subscription::batch(subscriptions)
 }
 
 fn app_theme(_state: &ProteusApp, _window_id: window::Id) -> Theme {
