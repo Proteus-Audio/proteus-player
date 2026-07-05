@@ -14,8 +14,10 @@ use crate::app::messages::Message;
 use crate::native_menu::{MenuAction, NativeMenu};
 use crate::playback::{PlaybackController, PlaybackLoadError};
 
-const ACTIVE_PLAYBACK_TICK: Duration = Duration::from_millis(200);
+const ACTIVE_PLAYBACK_TICK: Duration = Duration::from_millis(100);
 const ACTIVE_CONTROL_TICK: Duration = Duration::from_millis(33);
+const PLAYBACK_COMMAND_TICK: Duration = Duration::from_millis(33);
+const PLAYBACK_COMMAND_SETTLE_FOR: Duration = Duration::from_secs(2);
 const FAST_MAINTENANCE_TICK: Duration = Duration::from_millis(250);
 const IDLE_MAINTENANCE_TICK: Duration = Duration::from_secs(1);
 const NATIVE_MENU_TICK: Duration = Duration::from_millis(250);
@@ -49,6 +51,8 @@ pub(crate) struct PlayerWindowState {
     pub(crate) menu_open: bool,
     timeline_override_until: Option<Instant>,
     volume_override_until: Option<Instant>,
+    playback_command_refresh_until: Option<Instant>,
+    optimistic_playing_until: Option<Instant>,
     lifecycle: WindowLifecycle,
     last_user_activity_at: Instant,
     last_status_refresh_at: Option<Instant>,
@@ -71,6 +75,8 @@ impl PlayerWindowState {
             menu_open: false,
             timeline_override_until: None,
             volume_override_until: None,
+            playback_command_refresh_until: None,
+            optimistic_playing_until: None,
             lifecycle: WindowLifecycle::Active,
             last_user_activity_at: now,
             last_status_refresh_at: None,
@@ -117,11 +123,16 @@ impl PlayerWindowState {
 
         self.duration = status.duration;
         self.current_time = status.time;
-        self.playing = status.playing;
+        self.playing = status.playing
+            || (self.playing
+                && self
+                    .optimistic_playing_until
+                    .is_some_and(|deadline| now < deadline));
         self.last_status_refresh_at = Some(now);
 
         if status.playing {
             self.lifecycle = WindowLifecycle::Active;
+            self.optimistic_playing_until = None;
         }
 
         if self
@@ -146,7 +157,7 @@ impl PlayerWindowState {
     }
 
     pub(crate) fn set_timeline_percent(&mut self, percent: f64) {
-        self.mark_user_activity();
+        self.mark_playback_command_activity();
         self.current_time_percent = percent;
         self.timeline_override_until = Some(Instant::now() + Duration::from_millis(250));
 
@@ -161,7 +172,7 @@ impl PlayerWindowState {
     }
 
     pub(crate) fn set_volume_percent(&mut self, percent: f32) {
-        self.mark_user_activity();
+        self.mark_playback_command_activity();
         self.volume_percent = percent;
         self.volume_override_until = Some(Instant::now() + Duration::from_millis(250));
         if self.ensure_active_player() {
@@ -179,23 +190,34 @@ impl PlayerWindowState {
     }
 
     pub(crate) fn play_pause(&mut self) {
-        self.mark_user_activity();
+        let should_play = !self.playing;
+        self.mark_playback_command_activity();
         if self.ensure_active_player() {
             self.playback.play_pause();
-            self.refresh_status();
+            if should_play {
+                self.playing = true;
+                self.lifecycle = WindowLifecycle::Active;
+                self.optimistic_playing_until = Some(Instant::now() + PLAYBACK_COMMAND_SETTLE_FOR);
+            } else {
+                self.optimistic_playing_until = None;
+                self.refresh_status();
+                self.playing = false;
+            }
         }
     }
 
     pub(crate) fn reset(&mut self) {
-        self.mark_user_activity();
+        self.mark_playback_command_activity();
         if self.ensure_active_player() {
             self.playback.reset();
             self.refresh_status();
+            self.playing = false;
+            self.optimistic_playing_until = None;
         }
     }
 
     pub(crate) fn shuffle(&mut self) {
-        self.mark_user_activity();
+        self.mark_playback_command_activity();
         if self.ensure_active_player() {
             self.playback.shuffle();
             self.refresh_status();
@@ -203,7 +225,7 @@ impl PlayerWindowState {
     }
 
     pub(crate) fn seek_by(&mut self, offset_seconds: f64) {
-        self.mark_user_activity();
+        self.mark_playback_command_activity();
         if self.ensure_active_player() {
             self.playback.seek_by(offset_seconds);
             self.refresh_status();
@@ -216,6 +238,11 @@ impl PlayerWindowState {
         if self.lifecycle != WindowLifecycle::Hibernated {
             self.lifecycle = WindowLifecycle::Active;
         }
+    }
+
+    fn mark_playback_command_activity(&mut self) {
+        self.mark_user_activity();
+        self.playback_command_refresh_until = Some(Instant::now() + PLAYBACK_COMMAND_SETTLE_FOR);
     }
 
     fn ensure_active_player(&mut self) -> bool {
@@ -249,6 +276,11 @@ impl PlayerWindowState {
                 .is_some_and(|deadline| now < deadline)
     }
 
+    fn has_recent_playback_command(&self, now: Instant) -> bool {
+        self.playback_command_refresh_until
+            .is_some_and(|deadline| now < deadline)
+    }
+
     fn playback_tick_interval(&self, now: Instant) -> Option<Duration> {
         if self.lifecycle == WindowLifecycle::Hibernated || !self.playback.has_active_player() {
             return None;
@@ -256,6 +288,8 @@ impl PlayerWindowState {
 
         if self.has_active_control_override(now) {
             Some(ACTIVE_CONTROL_TICK)
+        } else if self.has_recent_playback_command(now) {
+            Some(PLAYBACK_COMMAND_TICK)
         } else if self.playing {
             Some(ACTIVE_PLAYBACK_TICK)
         } else {
@@ -276,6 +310,10 @@ impl PlayerWindowState {
 
         if self.playing || self.has_active_control_override(now) {
             self.lifecycle = WindowLifecycle::Active;
+            return;
+        }
+
+        if self.has_recent_playback_command(now) {
             return;
         }
 
