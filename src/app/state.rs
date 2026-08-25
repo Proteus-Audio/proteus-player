@@ -41,6 +41,7 @@ pub(crate) struct PlayerWindowState {
     pub(crate) playback: PlaybackController,
     pub(crate) current_time_percent: f64,
     pub(crate) duration: Option<f64>,
+    pub(crate) duration_is_estimated: bool,
     pub(crate) current_time: f64,
     pub(crate) volume_percent: f32,
     pub(crate) playing: bool,
@@ -65,6 +66,7 @@ impl PlayerWindowState {
             playback: PlaybackController::new(),
             current_time_percent: 0.0,
             duration: None,
+            duration_is_estimated: false,
             current_time: 0.0,
             volume_percent: 100.0,
             playing: false,
@@ -122,6 +124,7 @@ impl PlayerWindowState {
         let now = Instant::now();
 
         self.duration = status.duration;
+        self.duration_is_estimated = status.duration_is_estimated;
         self.current_time = status.time;
         self.playing = status.playing
             || (self.playing
@@ -161,7 +164,7 @@ impl PlayerWindowState {
         self.current_time_percent = percent;
         self.timeline_override_until = Some(Instant::now() + Duration::from_millis(250));
 
-        if let Some(duration) = self.duration {
+        if let Some(duration) = self.duration.filter(|_| !self.duration_is_estimated) {
             let position = duration * percent / 100.0;
             self.current_time = position;
             if self.ensure_active_player() {

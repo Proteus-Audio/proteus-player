@@ -5,8 +5,8 @@ use crate::app::helpers::format_time;
 use crate::app::messages::Message;
 use crate::app::state::{PlayerWindowState, ProteusApp};
 use crate::app::styles::{
-    _menu_surface_style, ACCENT_TEXT, ERROR_TEXT, background_style, menu_header_style,
-    timeline_slider_style, volume_slider_style,
+    _menu_surface_style, ACCENT_TEXT, ERROR_TEXT, ESTIMATED_TEXT, background_style,
+    menu_header_style, timeline_slider_style, volume_slider_style,
 };
 use crate::app::widgets::slider_with_handle_cursor;
 use crate::native_menu::MenuAction;
@@ -31,7 +31,7 @@ fn window_view<'a>(
     window_id: window::Id,
 ) -> Element<'a, Message> {
     const ROW_WIDTH: f32 = 304.0;
-    const TIMELINE_SLIDER_WIDTH: f32 = 232.0;
+    const TIMELINE_SLIDER_WIDTH: f32 = 224.0;
 
     let timeline = row![
         text(format_time(window.current_time))
@@ -49,10 +49,18 @@ fn window_view<'a>(
             0.0..=100.0,
             5.0,
         ),
-        text(format_time(window.duration.unwrap_or(0.0)))
-            .size(12)
-            .width(Length::Fixed(30.0))
-            .color(ACCENT_TEXT),
+        text(if window.duration_is_estimated {
+            format!("~{}", format_time(window.duration.unwrap_or(0.0)))
+        } else {
+            format_time(window.duration.unwrap_or(0.0))
+        })
+        .size(12)
+        .width(Length::Fixed(38.0))
+        .color(if window.duration_is_estimated {
+            ESTIMATED_TEXT
+        } else {
+            ACCENT_TEXT
+        }),
     ]
     .align_y(Alignment::Center)
     .spacing(6)

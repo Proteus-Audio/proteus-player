@@ -9,6 +9,8 @@ pub(crate) const WINDOW_HEIGHT: f32 = 110.0;
 
 pub(crate) const WINDOW_BG: Color = Color::from_rgb(31.0 / 255.0, 31.0 / 255.0, 31.0 / 255.0);
 pub(crate) const ACCENT_TEXT: Color = Color::from_rgb(158.0 / 255.0, 158.0 / 255.0, 158.0 / 255.0);
+pub(crate) const ESTIMATED_TEXT: Color =
+    Color::from_rgba(158.0 / 255.0, 158.0 / 255.0, 158.0 / 255.0, 0.55);
 pub(crate) const ERROR_TEXT: Color = Color::from_rgb(1.0, 120.0 / 255.0, 120.0 / 255.0);
 
 const RAIL_BG: Color = Color::from_rgb(121.0 / 255.0, 121.0 / 255.0, 121.0 / 255.0);
