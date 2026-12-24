@@ -40,7 +40,7 @@ impl NativeMenu {
             None::<Accelerator>,
         );
         let app_menu = Submenu::with_items(
-            "Proteus Author",
+            "Proteus Player",
             true,
             &[
                 &about,
@@ -174,8 +174,10 @@ impl NativeMenu {
     }
 
     pub fn poll_action(&self) -> Option<MenuAction> {
-        let event = MenuEvent::receiver().try_recv().ok()?;
-        self.actions.get(event.id()).cloned()
+        // Skip events without an action so they don't hide later ones.
+        MenuEvent::receiver()
+            .try_iter()
+            .find_map(|event| self.actions.get(event.id()).cloned())
     }
 }
 
