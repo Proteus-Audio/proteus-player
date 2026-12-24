@@ -34,8 +34,21 @@ pub(crate) fn handle_key_press(
 }
 
 pub(crate) fn format_time(time: f64) -> String {
-    let safe_time = time.max(0.0);
-    let minutes = (safe_time / 60.0).floor() as i64;
-    let seconds = safe_time.round() as i64 % 60;
+    let total_seconds = time.max(0.0).round() as i64;
+    let minutes = total_seconds / 60;
+    let seconds = total_seconds % 60;
     format!("{minutes:02}:{seconds:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_time;
+
+    #[test]
+    fn format_time_carries_rounded_seconds_into_minutes() {
+        assert_eq!(format_time(59.6), "01:00");
+        assert_eq!(format_time(59.4), "00:59");
+        assert_eq!(format_time(125.0), "02:05");
+        assert_eq!(format_time(-3.0), "00:00");
+    }
 }
